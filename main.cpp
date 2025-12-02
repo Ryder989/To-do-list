@@ -1,61 +1,204 @@
 #include <iostream>
 #include <vector>
 #include <string>
-#include <fstream>
+#include <windows.h>
+#include <sql.h>
+#include <sqlext.h>
 using namespace std;
 
 struct Task {
+    int id;
     string title;
     string description;
     string deadline;
     bool completed;
 };
 
-void addTask(vector<Task>& tasks) {
+// È°ØÁ§∫ ODBC ÈåØË™§Ë®äÊÅØ
+void showError(SQLSMALLINT handleType, SQLHANDLE handle) {
+    SQLCHAR sqlstate[6];
+    SQLCHAR message[1024];
+    SQLINTEGER nativeError;
+    SQLSMALLINT textLength;
+
+    SQLRETURN ret = SQLGetDiagRecA(handleType, handle, 1, sqlstate, &nativeError,
+        message, sizeof(message), &textLength);
+
+    if (SQL_SUCCEEDED(ret)) {
+        cout << "ODBC ÈåØË™§: " << message << " (SQLSTATE: " << sqlstate << ")\n";
+    }
+    else {
+        cout << "ÁÑ°Ê≥ïÂèñÂæóÈåØË™§Ë®äÊÅØ \n";
+    }
+}
+
+// Âª∫Á´ã ODBC ÈÄ£Á∑öÔºà‰∏ç‰ΩøÁî® DSNÔºâ
+bool connectToSQL(SQLHENV& hEnv, SQLHDBC& hDbc) {
+    SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &hEnv);
+    SQLSetEnvAttr(hEnv, SQL_ATTR_ODBC_VERSION, (void*)SQL_OV_ODBC3, 0);
+    SQLAllocHandle(SQL_HANDLE_DBC, hEnv, &hDbc);
+
+    SQLCHAR connStr[] =
+        "DRIVER={SQL Server};SERVER=**********;DATABASE=**********k;UID=**;PWD=********;";
+    SQLCHAR outConnStr[1024];
+    SQLSMALLINT outConnStrLen;
+
+    SQLRETURN ret = SQLDriverConnectA(hDbc, NULL,
+        connStr, SQL_NTS,
+        outConnStr, sizeof(outConnStr), &outConnStrLen,
+        SQL_DRIVER_COMPLETE);
+
+    if (!SQL_SUCCEEDED(ret)) {
+        showError(SQL_HANDLE_DBC, hDbc);
+        return false;
+    }
+    return true;
+}
+
+// ÂæûË≥áÊñôÂ∫´ËºâÂÖ•ÂæÖËæ¶‰∫ãÈ†Ö
+void loadTasksFromSQL(SQLHDBC hDbc, vector<Task>& tasks) {
+    SQLHSTMT hStmt;
+    SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt);
+
+    SQLRETURN ret = SQLExecDirectA(hStmt, (SQLCHAR*)"SELECT TaskID, Title, Description, Deadline, Completed FROM Tasks", SQL_NTS);
+    if (!SQL_SUCCEEDED(ret)) {
+        showError(SQL_HANDLE_STMT, hStmt);
+        SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
+        return;
+    }
+
+    SQLINTEGER id, completed;
+    SQLCHAR title[100], description[255], deadline[20];
+
+    while (SQLFetch(hStmt) == SQL_SUCCESS) {
+        Task t;
+        SQLGetData(hStmt, 1, SQL_C_LONG, &id, 0, NULL);
+        SQLGetData(hStmt, 2, SQL_C_CHAR, title, sizeof(title), NULL);
+        SQLGetData(hStmt, 3, SQL_C_CHAR, description, sizeof(description), NULL);
+        SQLGetData(hStmt, 4, SQL_C_CHAR, deadline, sizeof(deadline), NULL);
+        SQLGetData(hStmt, 5, SQL_C_LONG, &completed, 0, NULL);
+
+        t.id = id;
+        t.title = (char*)title;
+        t.description = (char*)description;
+        t.deadline = (char*)deadline;
+        t.completed = (completed == 1);
+        tasks.push_back(t);
+    }
+
+    SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
+}
+
+// Â∞á‰ªªÂãôÂØ´ÂÖ• SQL Server
+void insertTaskToSQL(SQLHDBC hDbc, Task& t) {
+    SQLHSTMT hStmt;
+    SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt);
+
+    string query = "INSERT INTO Tasks (Title, Description, Deadline, Completed) VALUES (N'" +
+        t.title + "', N'" + t.description + "', '" + t.deadline + "', 0)";
+
+    SQLRETURN ret = SQLExecDirectA(hStmt, (SQLCHAR*)query.c_str(), SQL_NTS);
+    if (!SQL_SUCCEEDED(ret)) {
+        showError(SQL_HANDLE_STMT, hStmt);
+    }
+    SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
+}
+
+void addTask(vector<Task>& tasks, SQLHDBC hDbc) {
     Task t;
-    cout << "øÈ§Jº–√D: ";
+    cin.ignore();
+    cout << "Ëº∏ÂÖ•Ê®ôÈ°å: ";
     getline(cin, t.title);
-    cout << "øÈ§J¥y≠z: ";
+    cout << "Ëº∏ÂÖ•ÊèèËø∞: ";
     getline(cin, t.description);
-    cout << "øÈ§J∫I§Ó§È¥¡ (YYYY-MM-DD): ";
+    cout << "Ëº∏ÂÖ•Êà™Ê≠¢Êó•Êúü (YYYY-MM-DD): ";
     getline(cin, t.deadline);
     t.completed = false;
+    insertTaskToSQL(hDbc, t);
     tasks.push_back(t);
+    cout << " Â∑≤Êñ∞Â¢û‰∏¶ÂÑ≤Â≠òËá≥Ë≥áÊñôÂ∫´\n";
 }
 
 void listTasks(const vector<Task>& tasks) {
-    cout << "\n´›øÏ®∆∂µ≤M≥Ê:\n";
-    for (size_t i = 0; i < tasks.size(); i++) {
-        cout << i+1 << ". " << tasks[i].title 
-             << " [∫I§Ó: " << tasks[i].deadline << "] "
-             << (tasks[i].completed ? "? §wßπ¶®" : "? •ºßπ¶®") << endl;
+    cout << "\n ÂæÖËæ¶‰∫ãÈ†ÖÊ∏ÖÂñÆ:\n";
+    for (const auto& t : tasks) {
+        cout << t.id << ". " << t.title
+            << " [Êà™Ê≠¢: " << t.deadline << "] "
+            << (t.completed ? " Â∑≤ÂÆåÊàê" : " Êú™ÂÆåÊàê") << endl;
     }
 }
 
-void markCompleted(vector<Task>& tasks, int index) {
-    if (index > 0 && index <= tasks.size()) {
-        tasks[index-1].completed = true;
-        cout << "§wº–∞Oßπ¶® ?\n";
-    } else {
-        cout << "Ø¡§ﬁµLÆƒ ?\n";
-    }
-}
+void markCompleted(vector<Task>& tasks, int index, SQLHDBC hDbc) {
+    for (auto& t : tasks) {
+        if (t.id == index) {
+            t.completed = true;
+            cout << " Â∑≤Ê®ôË®òÂÆåÊàê\n";
 
+            SQLHSTMT hStmt;
+            SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt);
+            string query = "UPDATE Tasks SET Completed=1 WHERE TaskID=" + to_string(index);
+            SQLRETURN ret = SQLExecDirectA(hStmt, (SQLCHAR*)query.c_str(), SQL_NTS);
+            if (!SQL_SUCCEEDED(ret)) {
+                showError(SQL_HANDLE_STMT, hStmt);
+            }
+            SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
+            return;
+        }
+    }
+    cout << " Á¥¢ÂºïÁÑ°Êïà\n";
+}
+void deleteTask(vector<Task>& tasks, int index, SQLHDBC hDbc) {
+    for (auto it = tasks.begin(); it != tasks.end(); ++it) {
+        if (it->id == index) {
+            tasks.erase(it);
+            cout << " Â∑≤Âà™Èô§ÂæÖËæ¶‰∫ãÈ†Ö\n";
+            SQLHSTMT hStmt;
+            SQLAllocHandle(SQL_HANDLE_STMT, hDbc, &hStmt);
+            string query = "DELETE FROM Tasks WHERE TaskID=" + to_string(index);
+            SQLRETURN ret = SQLExecDirectA(hStmt, (SQLCHAR*)query.c_str(), SQL_NTS);
+            if (!SQL_SUCCEEDED(ret)) {
+                showError(SQL_HANDLE_STMT, hStmt);
+            }
+            SQLFreeHandle(SQL_HANDLE_STMT, hStmt);
+            return;
+        }
+    }
+    cout << " Á¥¢ÂºïÁÑ°Êïà\n";
+}
 int main() {
     vector<Task> tasks;
+    SQLHENV hEnv;
+    SQLHDBC hDbc;
+
+    if (!connectToSQL(hEnv, hDbc)) {
+        cout << " ÁÑ°Ê≥ïÈÄ£Á∑öÂà∞ SQL ServerÔºåË´ãÁ¢∫Ë™çÈÄ£Á∑öÂ≠ó‰∏≤Ë®≠ÂÆö\n";
+        return 1;
+    }
+
+    loadTasksFromSQL(hDbc, tasks);
+
     int choice;
     do {
-        cout << "\n1. ∑sºW´›øÏ®∆∂µ\n2. ≈„•‹´›øÏ®∆∂µ\n3. º–∞Oßπ¶®\n4. ¬˜∂}\nøÔæ‹: ";
+        cout << "\n1. Êñ∞Â¢ûÂæÖËæ¶‰∫ãÈ†Ö\n2. È°ØÁ§∫ÂæÖËæ¶‰∫ãÈ†Ö\n3. Ê®ôË®òÂÆåÊàê\n4. Èõ¢Èñã\n5. Âà™Èô§\nÈÅ∏Êìá: ";
         cin >> choice;
-        cin.ignore(); // ≤M∞£¥´¶Ê≤≈
-        if (choice == 1) addTask(tasks);
+        if (choice == 1) addTask(tasks, hDbc);
         else if (choice == 2) listTasks(tasks);
         else if (choice == 3) {
             int idx;
-            cout << "øÈ§J´›øÏ®∆∂µΩs∏π: ";
+            cout << "Ëº∏ÂÖ•ÂæÖËæ¶‰∫ãÈ†ÖÁ∑®Ëôü(TaskID): ";
             cin >> idx;
-            markCompleted(tasks, idx);
+            markCompleted(tasks, idx, hDbc);
+        }
+        else if (choice == 5) {
+            int idx;
+            cout << "Ëº∏ÂÖ•Ê¨≤Âà™Èô§‰∫ãÈ†ÖÁ∑®Ëôü(TaskID): ";
+            cin >> idx;
+            deleteTask(tasks, idx, hDbc);
         }
     } while (choice != 4);
+
+    SQLDisconnect(hDbc);
+    SQLFreeHandle(SQL_HANDLE_DBC, hDbc);
+    SQLFreeHandle(SQL_HANDLE_ENV, hEnv);
     return 0;
 }
